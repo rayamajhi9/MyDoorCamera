@@ -170,25 +170,50 @@
   var ringTimeout = null;
   var audioCtx = null;
 
-  // Serve ./vendor/peerjs.min.js locally first, then fall back to CDNs if needed
   var PEER_SCRIPT_URLS = [
     './vendor/peerjs.min.js',
     'https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js',
     'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js'
   ];
 
+  // Locate the Peer constructor across global objects or exported namespaces
+  function findPeerConstructor() {
+    var candidates = [
+      typeof window !== 'undefined' ? window.Peer : null,
+      typeof globalThis !== 'undefined' ? globalThis.Peer : null,
+      typeof self !== 'undefined' ? self.Peer : null,
+      typeof Peer !== 'undefined' ? Peer : null,
+      typeof window !== 'undefined' && window.__MYDOORCAMERA_PEER__ ? window.__MYDOORCAMERA_PEER__ : null
+    ];
+
+    for (var i = 0; i < candidates.length; i++) {
+      var cand = candidates[i];
+      if (typeof cand === 'function') {
+        return cand;
+      }
+      if (cand && typeof cand.default === 'function') {
+        return cand.default;
+      }
+      if (cand && typeof cand.Peer === 'function') {
+        return cand.Peer;
+      }
+    }
+
+    return null;
+  }
+
   function loadScriptFromUrl(url, timeoutMs) {
-    var limit = typeof timeoutMs === 'number' ? timeoutMs : 4000;
+    var limit = typeof timeoutMs === 'number' ? timeoutMs : 4500;
     return new Promise(function(resolve, reject) {
       var done = false;
       var script = document.createElement('script');
       script.src = url;
-      script.async = true;
+      script.async = false;
 
       var timer = setTimeout(function() {
         if (!done) {
           done = true;
-          reject(new Error('Timed out loading PeerJS from ' + url));
+          reject(new Error('Timed out loading script from ' + url));
         }
       }, limit);
 
@@ -204,7 +229,7 @@
         if (!done) {
           done = true;
           clearTimeout(timer);
-          reject(new Error('Failed to load PeerJS from ' + url));
+          reject(new Error('Failed to load script from ' + url));
         }
       };
 
@@ -213,29 +238,39 @@
   }
 
   function ensurePeerLoaded() {
-    if (typeof window.Peer === 'function') {
-      return Promise.resolve(window.Peer);
+    var existing = findPeerConstructor();
+    if (existing) {
+      window.Peer = existing;
+      return Promise.resolve(existing);
     }
 
     function trySource(index, lastError) {
-      if (typeof window.Peer === 'function') {
-        return Promise.resolve(window.Peer);
+      var found = findPeerConstructor();
+      if (found) {
+        window.Peer = found;
+        return Promise.resolve(found);
       }
+
       if (index >= PEER_SCRIPT_URLS.length) {
         return Promise.reject(
           new Error(
-            'PeerJS could not be loaded from ./vendor/peerjs.min.js or fallback CDNs: ' +
+            'Peer constructor missing after script load. Ensure ./vendor/peerjs.min.js is the UMD/global browser build (not an ES module) and defines window.Peer. Details: ' +
               (lastError && lastError.message ? lastError.message : 'Peer is not defined')
           )
         );
       }
 
-      return loadScriptFromUrl(PEER_SCRIPT_URLS[index], 4000)
+      return loadScriptFromUrl(PEER_SCRIPT_URLS[index], 4500)
         .then(function() {
-          if (typeof window.Peer === 'function') {
-            return window.Peer;
+          var loadedCtor = findPeerConstructor();
+          if (loadedCtor) {
+            window.Peer = loadedCtor;
+            return loadedCtor;
           }
-          return trySource(index + 1, new Error('Peer constructor missing after script load'));
+          return trySource(
+            index + 1,
+            new Error('Peer constructor missing after script load (' + PEER_SCRIPT_URLS[index] + ')')
+          );
         })
         .catch(function(err) {
           return trySource(index + 1, err);
