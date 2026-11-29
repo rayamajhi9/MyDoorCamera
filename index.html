@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>MyDoorCamera — WebRTC Video Doorbell</title>
-  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <script src="./vendor/peerjs.min.js"></script>
   <style>
     :root {
       --bg: #0f172a;
@@ -170,13 +170,15 @@
   var ringTimeout = null;
   var audioCtx = null;
 
-  var PEER_CDN_URLS = [
+  // Serve ./vendor/peerjs.min.js locally first, then fall back to CDNs if needed
+  var PEER_SCRIPT_URLS = [
+    './vendor/peerjs.min.js',
     'https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js',
     'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js'
   ];
 
   function loadScriptFromUrl(url, timeoutMs) {
-    var limit = typeof timeoutMs === 'number' ? timeoutMs : 5000;
+    var limit = typeof timeoutMs === 'number' ? timeoutMs : 4000;
     return new Promise(function(resolve, reject) {
       var done = false;
       var script = document.createElement('script');
@@ -215,32 +217,32 @@
       return Promise.resolve(window.Peer);
     }
 
-    function tryCdn(index, lastError) {
+    function trySource(index, lastError) {
       if (typeof window.Peer === 'function') {
         return Promise.resolve(window.Peer);
       }
-      if (index >= PEER_CDN_URLS.length) {
+      if (index >= PEER_SCRIPT_URLS.length) {
         return Promise.reject(
           new Error(
-            'PeerJS library could not be loaded (check internet access or CDN availability): ' +
+            'PeerJS could not be loaded from ./vendor/peerjs.min.js or fallback CDNs: ' +
               (lastError && lastError.message ? lastError.message : 'Peer is not defined')
           )
         );
       }
 
-      return loadScriptFromUrl(PEER_CDN_URLS[index], 5000)
+      return loadScriptFromUrl(PEER_SCRIPT_URLS[index], 4000)
         .then(function() {
           if (typeof window.Peer === 'function') {
             return window.Peer;
           }
-          return tryCdn(index + 1, new Error('Peer constructor missing after script load'));
+          return trySource(index + 1, new Error('Peer constructor missing after script load'));
         })
         .catch(function(err) {
-          return tryCdn(index + 1, err);
+          return trySource(index + 1, err);
         });
     }
 
-    return tryCdn(0, null);
+    return trySource(0, null);
   }
 
   function setSetupBusy(isBusy, message) {
@@ -533,7 +535,7 @@
     role = 'doorbell';
 
     ensureAudioContext();
-    setSetupBusy(true, 'Loading PeerJS & starting camera...');
+    setSetupBusy(true, 'Loading local PeerJS & starting camera...');
 
     ensurePeerLoaded()
       .then(function(PeerConstructor) {
@@ -640,7 +642,7 @@
 
     // Unlock Web Audio on initial tap
     ensureAudioContext();
-    setSetupBusy(true, 'Loading PeerJS & starting camera...');
+    setSetupBusy(true, 'Loading local PeerJS & starting camera...');
 
     ensurePeerLoaded()
       .then(function(PeerConstructor) {
