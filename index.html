@@ -51,6 +51,7 @@
       margin-bottom: 0.75rem;
     }
     .btn:active { transform: scale(0.98); }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
     .btn-primary { background: var(--accent); color: #0f172a; }
     .btn-success { background: var(--success); color: #052e16; }
     .btn-danger { background: var(--danger); color: white; }
@@ -117,7 +118,7 @@
 
 <div class="container">
   <h1>MyDoorCamera</h1>
-  <p class="subtitle">Peer-to-Peer WebRTC Video Doorbell</p>
+  <p class="subtitle">Welcome Home</p>
 
   <!-- STEP 1: Role Selection -->
   <div id="setupView">
@@ -131,6 +132,7 @@
     <div class="status-badge" id="doorStatus">Initializing camera...</div>
     <div id="doorIdleUI">
       <button class="btn btn-ring" id="ringBtn" onclick="ringDoorbell()">🔔 RING BELL</button>
+      <button class="btn btn-danger hidden" id="cancelRingBtn" onclick="cancelRing()">Cancel Ring</button>
       <p class="subtitle">Visitors tap above to call the indoor receiver.</p>
     </div>
   </div>
@@ -162,8 +164,9 @@
   let roomCode = '';
   let role = '';
   let chimeInterval = null;
+  let ringTimeout = null;
 
-  // Synthesize a pleasant two-tone doorbell chime using Web Audio API (no external MP3 needed)
+  // Synthesize a pleasant two-tone doorbell chime using Web Audio API
   function playChime() {
     const ctx = new (window.AudioContext || window.webkitAudioContext)();
     const notes = [659.25, 523.25]; // E5 -> C5 (Ding-Dong)
@@ -185,6 +188,13 @@
     if (chimeInterval) {
       clearInterval(chimeInterval);
       chimeInterval = null;
+    }
+  }
+
+  function clearRingTimeout() {
+    if (ringTimeout) {
+      clearTimeout(ringTimeout);
+      ringTimeout = null;
     }
   }
 
@@ -235,23 +245,66 @@
 
     peer.on('error', (err) => {
       document.getElementById('doorStatus').innerText = `Status: ${err.type}`;
+      resetUI();
     });
   }
 
   function ringDoorbell() {
+    // Clean up any stale call or data connection before starting a fresh ring
+    if (currentCall) { currentCall.close(); currentCall = null; }
+    if (dataConn) { dataConn.close(); dataConn = null; }
+    clearRingTimeout();
+
     const receiverId = `doorcam-${roomCode}-receiver`;
     document.getElementById('doorStatus').innerText = 'Ringing indoor receiver...';
     document.getElementById('ringBtn').disabled = true;
+    document.getElementById('cancelRingBtn').classList.remove('hidden');
 
-    // 1. Send data signal to trigger chime on receiver
-    dataConn = peer.connect(receiverId);
+    // 1. Open reliable data channel for signaling (RING, DECLINED, CANCEL)
+    dataConn = peer.connect(receiverId, { reliable: true });
+
     dataConn.on('open', () => {
       dataConn.send({ type: 'RING' });
+    });
+
+    dataConn.on('data', (data) => {
+      if (data.type === 'DECLINED') {
+        document.getElementById('doorStatus').innerText = 'Call declined. Ready to ring again.';
+        resetUI(true);
+      }
+    });
+
+    dataConn.on('close', () => {
+      if (document.getElementById('callView').classList.contains('hidden')) {
+        resetUI();
+      }
+    });
+
+    dataConn.on('error', () => {
+      document.getElementById('doorStatus').innerText = 'Receiver unreachable. Try again.';
+      resetUI(true);
     });
 
     // 2. Initiate WebRTC media call
     const call = peer.call(receiverId, localStream);
     handleCallEvents(call);
+
+    // 3. Auto-reset after 30 seconds if unanswered
+    ringTimeout = setTimeout(() => {
+      if (dataConn && dataConn.open) {
+        dataConn.send({ type: 'CANCEL' });
+      }
+      document.getElementById('doorStatus').innerText = 'No answer. Ready to ring again.';
+      endCall(true);
+    }, 30000);
+  }
+
+  function cancelRing() {
+    if (dataConn && dataConn.open) {
+      dataConn.send({ type: 'CANCEL' });
+    }
+    document.getElementById('doorStatus').innerText = 'Ring cancelled.';
+    endCall(true);
   }
 
   // ================= RECEIVER LOGIC =================
@@ -283,9 +336,11 @@
       document.getElementById('receiverStatus').innerText = `Listening • Code: ${roomCode}`;
     });
 
-    // Listen for ring notification
+    // Listen for ring / cancel notifications
     peer.on('connection', (conn) => {
+      if (dataConn && dataConn !== conn) dataConn.close();
       dataConn = conn;
+
       conn.on('data', (data) => {
         if (data.type === 'RING') {
           document.getElementById('receiverStatus').innerText = '🔔 Someone is at the door!';
@@ -293,12 +348,18 @@
           playChime();
           stopRingingSound();
           chimeInterval = setInterval(playChime, 3000);
+        } else if (data.type === 'CANCEL') {
+          stopRingingSound();
+          if (currentCall) { currentCall.close(); currentCall = null; }
+          document.getElementById('incomingCallUI').classList.add('hidden');
+          document.getElementById('receiverStatus').innerText = `Missed ring • Listening (${roomCode})`;
         }
       });
     });
 
     // Listen for incoming WebRTC media stream
     peer.on('call', (incomingCall) => {
+      if (currentCall) currentCall.close();
       currentCall = incomingCall;
       document.getElementById('incomingCallUI').classList.remove('hidden');
     });
@@ -318,7 +379,14 @@
 
   function declineCall() {
     stopRingingSound();
-    if (currentCall) currentCall.close();
+    // Notify the doorbell explicitly that the call was declined
+    if (dataConn && dataConn.open) {
+      dataConn.send({ type: 'DECLINED' });
+    }
+    if (currentCall) {
+      currentCall.close();
+      currentCall = null;
+    }
     document.getElementById('incomingCallUI').classList.add('hidden');
     document.getElementById('receiverStatus').innerText = `Listening • Code: ${roomCode}`;
   }
@@ -329,35 +397,49 @@
 
     call.on('stream', (remoteStream) => {
       stopRingingSound();
+      clearRingTimeout();
       document.getElementById('doorbellView').classList.add('hidden');
       document.getElementById('receiverView').classList.add('hidden');
       document.getElementById('callView').classList.remove('hidden');
       document.getElementById('remoteVideo').srcObject = remoteStream;
     });
 
-    call.on('close', resetUI);
-    call.on('error', resetUI);
+    call.on('close', () => resetUI(false));
+    call.on('error', () => resetUI(false));
   }
 
-  function endCall() {
-    if (currentCall) currentCall.close();
-    if (dataConn) dataConn.close();
-    resetUI();
+  function endCall(keepStatusMessage = false) {
+    clearRingTimeout();
+    if (currentCall) {
+      currentCall.close();
+      currentCall = null;
+    }
+    if (dataConn) {
+      dataConn.close();
+      dataConn = null;
+    }
+    resetUI(keepStatusMessage);
   }
 
-  function resetUI() {
+  function resetUI(keepStatusMessage = false) {
     stopRingingSound();
+    clearRingTimeout();
     document.getElementById('callView').classList.add('hidden');
     document.getElementById('remoteVideo').srcObject = null;
 
     if (role === 'doorbell') {
       document.getElementById('doorbellView').classList.remove('hidden');
       document.getElementById('ringBtn').disabled = false;
-      document.getElementById('doorStatus').innerText = `Doorbell Ready • Code: ${roomCode}`;
+      document.getElementById('cancelRingBtn').classList.add('hidden');
+      if (!keepStatusMessage) {
+        document.getElementById('doorStatus').innerText = `Doorbell Ready • Code: ${roomCode}`;
+      }
     } else if (role === 'receiver') {
       document.getElementById('receiverView').classList.remove('hidden');
       document.getElementById('incomingCallUI').classList.add('hidden');
-      document.getElementById('receiverStatus').innerText = `Listening • Code: ${roomCode}`;
+      if (!keepStatusMessage) {
+        document.getElementById('receiverStatus').innerText = `Listening • Code: ${roomCode}`;
+      }
     }
   }
 </script>
