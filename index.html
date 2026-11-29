@@ -93,14 +93,17 @@ button,input,select{font:inherit}button{border:0;border-radius:12px;padding:13px
     if (typeof window.Peer === "function") return Promise.resolve(window.Peer);
     if (peerScriptPromise) return peerScriptPromise;
     peerScriptPromise = new Promise((resolve, reject) => {
+      // Prefer the PeerJS copy already stored in this GitHub repository.
+      // This avoids depending on third-party CDNs when they are blocked.
       const sources = [
+        "./vendor/peerjs.min.js",
         "https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js",
         "https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"
       ];
       let index = 0;
       const tryNext = () => {
         if (typeof window.Peer === "function") return resolve(window.Peer);
-        if (index >= sources.length) return reject(new Error("PeerJS could not load from either CDN. Check your internet connection or content blocker."));
+        if (index >= sources.length) return reject(new Error("PeerJS could not load from ./vendor/peerjs.min.js or either CDN. Confirm the vendor folder is deployed beside this HTML file and check internet access."));
         const script = document.createElement("script");
         script.src = sources[index++]; script.async = true;
         script.onload = () => typeof window.Peer === "function" ? resolve(window.Peer) : tryNext();
