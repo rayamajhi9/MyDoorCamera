@@ -170,6 +170,79 @@
   var ringTimeout = null;
   var audioCtx = null;
 
+  var PEER_CDN_URLS = [
+    'https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js',
+    'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js'
+  ];
+
+  function loadScriptFromUrl(url, timeoutMs) {
+    var limit = typeof timeoutMs === 'number' ? timeoutMs : 5000;
+    return new Promise(function(resolve, reject) {
+      var done = false;
+      var script = document.createElement('script');
+      script.src = url;
+      script.async = true;
+
+      var timer = setTimeout(function() {
+        if (!done) {
+          done = true;
+          reject(new Error('Timed out loading PeerJS from ' + url));
+        }
+      }, limit);
+
+      script.onload = function() {
+        if (!done) {
+          done = true;
+          clearTimeout(timer);
+          resolve();
+        }
+      };
+
+      script.onerror = function() {
+        if (!done) {
+          done = true;
+          clearTimeout(timer);
+          reject(new Error('Failed to load PeerJS from ' + url));
+        }
+      };
+
+      (document.head || document.body || document.documentElement).appendChild(script);
+    });
+  }
+
+  function ensurePeerLoaded() {
+    if (typeof window.Peer === 'function') {
+      return Promise.resolve(window.Peer);
+    }
+
+    function tryCdn(index, lastError) {
+      if (typeof window.Peer === 'function') {
+        return Promise.resolve(window.Peer);
+      }
+      if (index >= PEER_CDN_URLS.length) {
+        return Promise.reject(
+          new Error(
+            'PeerJS library could not be loaded (check internet access or CDN availability): ' +
+              (lastError && lastError.message ? lastError.message : 'Peer is not defined')
+          )
+        );
+      }
+
+      return loadScriptFromUrl(PEER_CDN_URLS[index], 5000)
+        .then(function() {
+          if (typeof window.Peer === 'function') {
+            return window.Peer;
+          }
+          return tryCdn(index + 1, new Error('Peer constructor missing after script load'));
+        })
+        .catch(function(err) {
+          return tryCdn(index + 1, err);
+        });
+    }
+
+    return tryCdn(0, null);
+  }
+
   function setSetupBusy(isBusy, message) {
     var bellBtn = document.getElementById('doorbellStartBtn');
     var recvBtn = document.getElementById('receiverStartBtn');
@@ -460,16 +533,21 @@
     role = 'doorbell';
 
     ensureAudioContext();
-    setSetupBusy(true, 'Starting camera for doorbell...');
+    setSetupBusy(true, 'Loading PeerJS & starting camera...');
 
-    initCamera()
-      .then(function(stream) {
-        localStream = stream;
+    ensurePeerLoaded()
+      .then(function(PeerConstructor) {
+        return initCamera().then(function(stream) {
+          return { PeerConstructor: PeerConstructor, stream: stream };
+        });
+      })
+      .then(function(res) {
+        localStream = res.stream;
         setSetupBusy(false, '');
         document.getElementById('setupView').classList.add('hidden');
         document.getElementById('doorbellView').classList.remove('hidden');
 
-        peer = new Peer('doorcam-' + roomCode + '-bell', peerConfig);
+        peer = new res.PeerConstructor('doorcam-' + roomCode + '-bell', peerConfig);
 
         peer.on('open', function() {
           document.getElementById('doorStatus').innerText = 'Doorbell Ready • Code: ' + roomCode;
@@ -482,11 +560,17 @@
       })
       .catch(function(err) {
         setSetupBusy(false, '');
-        alert('Camera initialization failed: ' + (err && err.message ? err.message : err));
+        stopStreamTracks(localStream);
+        localStream = null;
+        alert('Setup failed: ' + (err && err.message ? err.message : err));
       });
   }
 
   function ringDoorbell() {
+    if (!peer || peer.destroyed) {
+      alert('Connection not ready yet. Please wait a moment and try again.');
+      return;
+    }
     if (currentCall) { currentCall.close(); currentCall = null; }
     if (dataConn) { dataConn.close(); dataConn = null; }
     clearRingTimeout();
@@ -556,16 +640,21 @@
 
     // Unlock Web Audio on initial tap
     ensureAudioContext();
-    setSetupBusy(true, 'Starting camera for receiver...');
+    setSetupBusy(true, 'Loading PeerJS & starting camera...');
 
-    initCamera()
-      .then(function(stream) {
-        localStream = stream;
+    ensurePeerLoaded()
+      .then(function(PeerConstructor) {
+        return initCamera().then(function(stream) {
+          return { PeerConstructor: PeerConstructor, stream: stream };
+        });
+      })
+      .then(function(res) {
+        localStream = res.stream;
         setSetupBusy(false, '');
         document.getElementById('setupView').classList.add('hidden');
         document.getElementById('receiverView').classList.remove('hidden');
 
-        peer = new Peer('doorcam-' + roomCode + '-receiver', peerConfig);
+        peer = new res.PeerConstructor('doorcam-' + roomCode + '-receiver', peerConfig);
 
         peer.on('open', function() {
           document.getElementById('receiverStatus').innerText = 'Listening • Code: ' + roomCode;
@@ -622,7 +711,9 @@
       })
       .catch(function(err) {
         setSetupBusy(false, '');
-        alert('Camera initialization failed: ' + (err && err.message ? err.message : err));
+        stopStreamTracks(localStream);
+        localStream = null;
+        alert('Setup failed: ' + (err && err.message ? err.message : err));
       });
   }
 
