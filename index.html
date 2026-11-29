@@ -19,6 +19,7 @@
     body {
       background: var(--bg);
       color: var(--text);
+      min-height: 100vh;
       min-height: 100dvh;
       display: flex;
       flex-direction: column;
@@ -157,41 +158,90 @@
 </div>
 
 <script>
-  let peer = null;
-  let localStream = null;
-  let currentCall = null;
-  let dataConn = null;
-  let roomCode = '';
-  let role = '';
-  let chimeInterval = null;
-  let chimeTimeout = null;
-  let ringTimeout = null;
-  let audioCtx = null;
+  var peer = null;
+  var localStream = null;
+  var currentCall = null;
+  var dataConn = null;
+  var roomCode = '';
+  var role = '';
+  var chimeInterval = null;
+  var chimeTimeout = null;
+  var ringTimeout = null;
+  var audioCtx = null;
+
+  // Prepare video elements early for iOS Safari (iPhone 6 / iOS 12) inline playback
+  function prepareVideoElement(videoEl, isMuted) {
+    if (!videoEl) return;
+    videoEl.setAttribute('autoplay', '');
+    videoEl.setAttribute('playsinline', '');
+    videoEl.setAttribute('webkit-playsinline', '');
+    videoEl.playsInline = true;
+    if (isMuted) {
+      videoEl.setAttribute('muted', '');
+      videoEl.muted = true;
+    }
+  }
+
+  function attachStreamToVideo(videoEl, stream, isMuted) {
+    if (!videoEl) return;
+    prepareVideoElement(videoEl, isMuted);
+
+    if (!stream) {
+      try {
+        videoEl.srcObject = null;
+      } catch (e) {
+        videoEl.removeAttribute('src');
+      }
+      return;
+    }
+
+    try {
+      videoEl.srcObject = stream;
+    } catch (e) {
+      var URLRef = window.URL || window.webkitURL;
+      if (URLRef && typeof URLRef.createObjectURL === 'function') {
+        videoEl.src = URLRef.createObjectURL(stream);
+      }
+    }
+
+    if (typeof videoEl.play === 'function') {
+      var playPromise = videoEl.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(function() {});
+      }
+    }
+  }
 
   function ensureAudioContext() {
-    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    var AudioContextClass = window.AudioContext || window.webkitAudioContext;
     if (!AudioContextClass) return null;
     if (!audioCtx) {
       audioCtx = new AudioContextClass();
     }
     if (audioCtx.state === 'suspended' && typeof audioCtx.resume === 'function') {
-      audioCtx.resume().catch(() => {});
+      try {
+        var res = audioCtx.resume();
+        if (res && typeof res.catch === 'function') {
+          res.catch(function() {});
+        }
+      } catch (e) {}
     }
     return audioCtx;
   }
 
   // Synthesize a pleasant two-tone doorbell chime using Web Audio API
   function playChime() {
-    const ctx = ensureAudioContext();
+    var ctx = ensureAudioContext();
     if (!ctx) return;
-    const notes = [659.25, 523.25]; // E5 -> C5 (Ding-Dong)
-    const now = ctx.currentTime;
+    var notes = [659.25, 523.25]; // E5 -> C5 (Ding-Dong)
+    var now = ctx.currentTime;
 
-    notes.forEach((freq, idx) => {
-      const startAt = now + idx * 0.45;
-      const stopAt = startAt + 0.85;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
+    for (var idx = 0; idx < notes.length; idx++) {
+      var freq = notes[idx];
+      var startAt = now + idx * 0.45;
+      var stopAt = startAt + 0.85;
+      var osc = ctx.createOscillator();
+      var gain = ctx.createGain();
       osc.type = 'sine';
       osc.frequency.setValueAtTime(freq, startAt);
       gain.gain.setValueAtTime(0.0001, startAt);
@@ -201,13 +251,13 @@
       gain.connect(ctx.destination);
       osc.start(startAt);
       osc.stop(stopAt);
-    });
+    }
   }
 
   function startRingingSound() {
     stopRingingSound();
     playChime();
-    chimeTimeout = setTimeout(() => {
+    chimeTimeout = setTimeout(function() {
       chimeInterval = setInterval(playChime, 3000);
     }, 1500);
   }
@@ -223,7 +273,12 @@
     }
     if (audioCtx) {
       if (typeof audioCtx.close === 'function') {
-        audioCtx.close().catch(() => {});
+        try {
+          var closePromise = audioCtx.close();
+          if (closePromise && typeof closePromise.catch === 'function') {
+            closePromise.catch(function() {});
+          }
+        } catch (e) {}
       }
       audioCtx = null;
     }
@@ -237,7 +292,7 @@
   }
 
   function getRoomCode() {
-    const val = document.getElementById('roomInput').value.trim().toUpperCase();
+    var val = document.getElementById('roomInput').value.trim().toUpperCase();
     if (!val) {
       alert('Please enter a Door Code (e.g., HOME1) on both phones.');
       return null;
@@ -245,13 +300,13 @@
     return val.replace(/[^A-Z0-9]/g, '');
   }
 
-  // Unified getUserMedia wrapper supporting modern and older browsers
+  // Unified getUserMedia wrapper supporting iOS Safari (iPhone 6) & older Android (Oppo F1s)
   function requestMediaWithConstraints(constraints) {
     if (navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function') {
       return navigator.mediaDevices.getUserMedia(constraints);
     }
 
-    const legacyGetUserMedia =
+    var legacyGetUserMedia =
       navigator.getUserMedia ||
       navigator.webkitGetUserMedia ||
       navigator.mozGetUserMedia ||
@@ -261,54 +316,65 @@
       return Promise.reject(new Error('Camera API is not supported in this browser.'));
     }
 
-    return new Promise((resolve, reject) => {
-      legacyGetUserMedia.call(navigator, constraints, resolve, reject);
+    return new Promise(function(resolve, reject) {
+      try {
+        legacyGetUserMedia.call(navigator, constraints, resolve, reject);
+      } catch (err) {
+        reject(err);
+      }
     });
   }
 
-  async function initCamera() {
-    const isLocalhost =
+  function initCamera() {
+    var isLocalhost =
       location.hostname === 'localhost' ||
       location.hostname === '127.0.0.1' ||
       location.hostname === '[::1]';
-    const isSecure = window.isSecureContext || location.protocol === 'https:' || isLocalhost;
+    var isSecure =
+      (typeof window.isSecureContext === 'boolean' ? window.isSecureContext : false) ||
+      location.protocol === 'https:' ||
+      isLocalhost;
 
     if (!isSecure) {
-      throw new Error('Camera requires HTTPS or localhost. Open this page over a secure HTTPS URL.');
+      return Promise.reject(
+        new Error('Camera requires HTTPS or localhost. Open this page over a secure HTTPS URL.')
+      );
     }
 
-    const constraintFallbacks = [
+    prepareVideoElement(document.getElementById('localVideo'), true);
+    prepareVideoElement(document.getElementById('remoteVideo'), false);
+
+    // Order tailored for iPhone 6 (iOS 12) and Oppo F1s (older Android browsers)
+    var constraintFallbacks = [
       { video: { facingMode: 'user' }, audio: true },
       { video: true, audio: true },
       { video: true, audio: false }
     ];
 
-    let lastError = null;
-    for (const constraints of constraintFallbacks) {
-      try {
-        const stream = await requestMediaWithConstraints(constraints);
-        const localVideo = document.getElementById('localVideo');
-        if (localVideo) {
-          localVideo.srcObject = stream;
-          if (typeof localVideo.play === 'function') {
-            localVideo.play().catch(() => {});
-          }
-        }
-        return stream;
-      } catch (err) {
-        lastError = err;
-        // Stop retrying if permission was explicitly denied
-        if (err && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError')) {
-          break;
-        }
+    function tryConstraint(index, lastError) {
+      if (index >= constraintFallbacks.length) {
+        return Promise.reject(lastError || new Error('Unable to access camera or microphone.'));
       }
+
+      return requestMediaWithConstraints(constraintFallbacks[index])
+        .then(function(stream) {
+          attachStreamToVideo(document.getElementById('localVideo'), stream, true);
+          return stream;
+        })
+        .catch(function(err) {
+          var errName = err && err.name ? err.name : '';
+          if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+            return Promise.reject(err);
+          }
+          return tryConstraint(index + 1, err);
+        });
     }
 
-    throw lastError || new Error('Unable to access camera or microphone.');
+    return tryConstraint(0, null);
   }
 
   // ICE servers (Google public STUN servers for NAT traversal)
-  const peerConfig = {
+  var peerConfig = {
     config: {
       iceServers: [
         { urls: 'stun:stun.l.google.com:19302' },
@@ -330,55 +396,56 @@
   }
 
   // ================= DOORBELL LOGIC =================
-  async function startAsDoorbell() {
+  function startAsDoorbell() {
     roomCode = getRoomCode();
     if (!roomCode) return;
     role = 'doorbell';
 
-    try {
-      localStream = await initCamera();
-    } catch (err) {
-      alert('Camera initialization failed: ' + (err && err.message ? err.message : err));
-      return;
-    }
+    ensureAudioContext();
 
-    document.getElementById('setupView').classList.add('hidden');
-    document.getElementById('doorbellView').classList.remove('hidden');
+    initCamera()
+      .then(function(stream) {
+        localStream = stream;
+        document.getElementById('setupView').classList.add('hidden');
+        document.getElementById('doorbellView').classList.remove('hidden');
 
-    peer = new Peer(`doorcam-${roomCode}-bell`, peerConfig);
+        peer = new Peer('doorcam-' + roomCode + '-bell', peerConfig);
 
-    peer.on('open', () => {
-      document.getElementById('doorStatus').innerText = `Doorbell Ready • Code: ${roomCode}`;
-    });
+        peer.on('open', function() {
+          document.getElementById('doorStatus').innerText = 'Doorbell Ready • Code: ' + roomCode;
+        });
 
-    peer.on('error', (err) => {
-      document.getElementById('doorStatus').innerText = `Status: ${err.type}`;
-      resetUI();
-    });
+        peer.on('error', function(err) {
+          document.getElementById('doorStatus').innerText = 'Status: ' + err.type;
+          resetUI(false);
+        });
+      })
+      .catch(function(err) {
+        alert('Camera initialization failed: ' + (err && err.message ? err.message : err));
+      });
   }
 
   function ringDoorbell() {
-    // Clean up any stale call or data connection before starting a fresh ring
     if (currentCall) { currentCall.close(); currentCall = null; }
     if (dataConn) { dataConn.close(); dataConn = null; }
     clearRingTimeout();
 
-    const receiverId = `doorcam-${roomCode}-receiver`;
+    var receiverId = 'doorcam-' + roomCode + '-receiver';
     document.getElementById('doorStatus').innerText = 'Ringing indoor receiver...';
     document.getElementById('ringBtn').disabled = true;
     document.getElementById('cancelRingBtn').classList.remove('hidden');
 
     // 1. Open reliable data channel for signaling (RING, DECLINED, CANCEL)
-    const conn = peer.connect(receiverId, { reliable: true });
+    var conn = peer.connect(receiverId, { reliable: true });
     dataConn = conn;
 
-    conn.on('open', () => {
+    conn.on('open', function() {
       if (dataConn === conn) {
         sendSignalMessage({ type: 'RING' });
       }
     });
 
-    conn.on('data', (data) => {
+    conn.on('data', function(data) {
       if (!data || dataConn !== conn) return;
       if (data.type === 'DECLINED') {
         document.getElementById('doorStatus').innerText = 'Call declined. Ready to ring again.';
@@ -386,16 +453,16 @@
       }
     });
 
-    conn.on('close', () => {
+    conn.on('close', function() {
       if (dataConn === conn) {
         dataConn = null;
       }
       if (document.getElementById('callView').classList.contains('hidden')) {
-        resetUI();
+        resetUI(false);
       }
     });
 
-    conn.on('error', () => {
+    conn.on('error', function() {
       if (dataConn === conn) {
         document.getElementById('doorStatus').innerText = 'Receiver unreachable. Try again.';
         endCall(true);
@@ -403,26 +470,25 @@
     });
 
     // 2. Initiate WebRTC media call
-    const call = peer.call(receiverId, localStream);
+    var call = peer.call(receiverId, localStream);
     handleCallEvents(call);
 
     // 3. Auto-reset after 30 seconds if unanswered
-    ringTimeout = setTimeout(() => {
+    ringTimeout = setTimeout(function() {
       sendSignalMessage({ type: 'CANCEL' });
       document.getElementById('doorStatus').innerText = 'No answer. Ready to ring again.';
-      setTimeout(() => endCall(true), 80);
+      setTimeout(function() { endCall(true); }, 80);
     }, 30000);
   }
 
   function cancelRing() {
     sendSignalMessage({ type: 'CANCEL' });
     document.getElementById('doorStatus').innerText = 'Ring cancelled.';
-    // Brief delay lets the signaling packet flush before closing dataConn
-    setTimeout(() => endCall(true), 80);
+    setTimeout(function() { endCall(true); }, 80);
   }
 
   // ================= RECEIVER LOGIC =================
-  async function startAsReceiver() {
+  function startAsReceiver() {
     roomCode = getRoomCode();
     if (!roomCode) return;
     role = 'receiver';
@@ -430,74 +496,75 @@
     // Unlock Web Audio on initial tap
     ensureAudioContext();
 
-    try {
-      localStream = await initCamera();
-    } catch (err) {
-      alert('Camera initialization failed: ' + (err && err.message ? err.message : err));
-      return;
-    }
+    initCamera()
+      .then(function(stream) {
+        localStream = stream;
+        document.getElementById('setupView').classList.add('hidden');
+        document.getElementById('receiverView').classList.remove('hidden');
 
-    document.getElementById('setupView').classList.add('hidden');
-    document.getElementById('receiverView').classList.remove('hidden');
+        peer = new Peer('doorcam-' + roomCode + '-receiver', peerConfig);
 
-    peer = new Peer(`doorcam-${roomCode}-receiver`, peerConfig);
+        peer.on('open', function() {
+          document.getElementById('receiverStatus').innerText = 'Listening • Code: ' + roomCode;
+        });
 
-    peer.on('open', () => {
-      document.getElementById('receiverStatus').innerText = `Listening • Code: ${roomCode}`;
-    });
-
-    // Listen for ring / cancel notifications
-    peer.on('connection', (conn) => {
-      if (dataConn && dataConn !== conn) {
-        dataConn.close();
-      }
-      dataConn = conn;
-
-      conn.on('data', (data) => {
-        if (!data) return;
-        if (data.type === 'RING') {
-          document.getElementById('receiverStatus').innerText = '🔔 Someone is at the door!';
-          document.getElementById('incomingCallUI').classList.remove('hidden');
-          startRingingSound();
-        } else if (data.type === 'CANCEL') {
-          stopRingingSound();
-          if (currentCall) {
-            currentCall.close();
-            currentCall = null;
+        // Listen for ring / cancel notifications
+        peer.on('connection', function(conn) {
+          if (dataConn && dataConn !== conn) {
+            dataConn.close();
           }
-          document.getElementById('incomingCallUI').classList.add('hidden');
-          document.getElementById('receiverStatus').innerText = `Missed ring • Listening (${roomCode})`;
-        }
+          dataConn = conn;
+
+          conn.on('data', function(data) {
+            if (!data) return;
+            if (data.type === 'RING') {
+              document.getElementById('receiverStatus').innerText = '🔔 Someone is at the door!';
+              document.getElementById('incomingCallUI').classList.remove('hidden');
+              startRingingSound();
+            } else if (data.type === 'CANCEL') {
+              stopRingingSound();
+              if (currentCall) {
+                currentCall.close();
+                currentCall = null;
+              }
+              document.getElementById('incomingCallUI').classList.add('hidden');
+              document.getElementById('receiverStatus').innerText = 'Missed ring • Listening (' + roomCode + ')';
+            }
+          });
+
+          conn.on('close', function() {
+            if (!document.getElementById('incomingCallUI').classList.contains('hidden')) {
+              stopRingingSound();
+              document.getElementById('incomingCallUI').classList.add('hidden');
+              document.getElementById('receiverStatus').innerText = 'Ring ended • Listening (' + roomCode + ')';
+            }
+            if (dataConn === conn) {
+              dataConn = null;
+            }
+          });
+        });
+
+        // Listen for incoming WebRTC media stream
+        peer.on('call', function(incomingCall) {
+          if (currentCall && currentCall !== incomingCall) {
+            currentCall.close();
+          }
+          currentCall = incomingCall;
+          document.getElementById('incomingCallUI').classList.remove('hidden');
+        });
+
+        peer.on('error', function(err) {
+          document.getElementById('receiverStatus').innerText = 'Error: ' + err.type;
+        });
+      })
+      .catch(function(err) {
+        alert('Camera initialization failed: ' + (err && err.message ? err.message : err));
       });
-
-      conn.on('close', () => {
-        if (!document.getElementById('incomingCallUI').classList.contains('hidden')) {
-          stopRingingSound();
-          document.getElementById('incomingCallUI').classList.add('hidden');
-          document.getElementById('receiverStatus').innerText = `Ring ended • Listening (${roomCode})`;
-        }
-        if (dataConn === conn) {
-          dataConn = null;
-        }
-      });
-    });
-
-    // Listen for incoming WebRTC media stream
-    peer.on('call', (incomingCall) => {
-      if (currentCall && currentCall !== incomingCall) {
-        currentCall.close();
-      }
-      currentCall = incomingCall;
-      document.getElementById('incomingCallUI').classList.remove('hidden');
-    });
-
-    peer.on('error', (err) => {
-      document.getElementById('receiverStatus').innerText = `Error: ${err.type}`;
-    });
   }
 
   function answerCall() {
     stopRingingSound();
+    ensureAudioContext();
     if (!currentCall) return;
     currentCall.answer(localStream);
     document.getElementById('incomingCallUI').classList.add('hidden');
@@ -512,27 +579,29 @@
       currentCall = null;
     }
     document.getElementById('incomingCallUI').classList.add('hidden');
-    document.getElementById('receiverStatus').innerText = `Listening • Code: ${roomCode}`;
+    document.getElementById('receiverStatus').innerText = 'Listening • Code: ' + roomCode;
   }
 
   // ================= SHARED CALL HANDLING =================
   function handleCallEvents(call) {
     currentCall = call;
 
-    call.on('stream', (remoteStream) => {
+    call.on('stream', function(remoteStream) {
       stopRingingSound();
       clearRingTimeout();
       document.getElementById('doorbellView').classList.add('hidden');
       document.getElementById('receiverView').classList.add('hidden');
       document.getElementById('callView').classList.remove('hidden');
-      document.getElementById('remoteVideo').srcObject = remoteStream;
+      attachStreamToVideo(document.getElementById('localVideo'), localStream, true);
+      attachStreamToVideo(document.getElementById('remoteVideo'), remoteStream, false);
     });
 
-    call.on('close', () => resetUI(false));
-    call.on('error', () => resetUI(false));
+    call.on('close', function() { resetUI(false); });
+    call.on('error', function() { resetUI(false); });
   }
 
-  function endCall(keepStatusMessage = false) {
+  function endCall(keepStatusMessage) {
+    if (typeof keepStatusMessage !== 'boolean') keepStatusMessage = false;
     clearRingTimeout();
     stopRingingSound();
     if (currentCall) {
@@ -546,27 +615,37 @@
     resetUI(keepStatusMessage);
   }
 
-  function resetUI(keepStatusMessage = false) {
+  function resetUI(keepStatusMessage) {
+    if (typeof keepStatusMessage !== 'boolean') keepStatusMessage = false;
     stopRingingSound();
     clearRingTimeout();
     document.getElementById('callView').classList.add('hidden');
-    document.getElementById('remoteVideo').srcObject = null;
+    attachStreamToVideo(document.getElementById('remoteVideo'), null, false);
 
     if (role === 'doorbell') {
       document.getElementById('doorbellView').classList.remove('hidden');
       document.getElementById('ringBtn').disabled = false;
       document.getElementById('cancelRingBtn').classList.add('hidden');
       if (!keepStatusMessage) {
-        document.getElementById('doorStatus').innerText = `Doorbell Ready • Code: ${roomCode}`;
+        document.getElementById('doorStatus').innerText = 'Doorbell Ready • Code: ' + roomCode;
       }
     } else if (role === 'receiver') {
       document.getElementById('receiverView').classList.remove('hidden');
       document.getElementById('incomingCallUI').classList.add('hidden');
       if (!keepStatusMessage) {
-        document.getElementById('receiverStatus').innerText = `Listening • Code: ${roomCode}`;
+        document.getElementById('receiverStatus').innerText = 'Listening • Code: ' + roomCode;
       }
     }
   }
+
+  // Reliable cleanup on iOS Safari and mobile browsers when navigating/backgrounding
+  window.addEventListener('pagehide', function() {
+    stopRingingSound();
+    clearRingTimeout();
+    if (currentCall) { try { currentCall.close(); } catch (e) {} }
+    if (dataConn) { try { dataConn.close(); } catch (e) {} }
+    if (peer && !peer.destroyed) { try { peer.destroy(); } catch (e) {} }
+  });
 </script>
 </body>
 </html>
