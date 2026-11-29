@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>MyDoorCamera — WebRTC Video Doorbell</title>
+  <!-- Matches vendor/peerjs.min.js; if peerjs.min.js is in the same folder as index.html, change to ./peerjs.min.js -->
   <script src="./vendor/peerjs.min.js"></script>
   <style>
     :root {
@@ -170,114 +171,13 @@
   var ringTimeout = null;
   var audioCtx = null;
 
-  var PEER_SCRIPT_URLS = [
-    './vendor/peerjs.min.js',
-    'https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js',
-    'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js'
-  ];
-
-  // Locate the Peer constructor across global objects or exported namespaces
-  function findPeerConstructor() {
-    var candidates = [
-      typeof window !== 'undefined' ? window.Peer : null,
-      typeof globalThis !== 'undefined' ? globalThis.Peer : null,
-      typeof self !== 'undefined' ? self.Peer : null,
-      typeof Peer !== 'undefined' ? Peer : null,
-      typeof window !== 'undefined' && window.__MYDOORCAMERA_PEER__ ? window.__MYDOORCAMERA_PEER__ : null
-    ];
-
-    for (var i = 0; i < candidates.length; i++) {
-      var cand = candidates[i];
-      if (typeof cand === 'function') {
-        return cand;
-      }
-      if (cand && typeof cand.default === 'function') {
-        return cand.default;
-      }
-      if (cand && typeof cand.Peer === 'function') {
-        return cand.Peer;
-      }
+  function resolvePeerConstructor() {
+    if (typeof window !== 'undefined') {
+      if (typeof window.Peer === 'function') return window.Peer;
+      if (window.peerjs && typeof window.peerjs.Peer === 'function') return window.peerjs.Peer;
     }
-
+    if (typeof Peer === 'function') return Peer;
     return null;
-  }
-
-  function loadScriptFromUrl(url, timeoutMs) {
-    var limit = typeof timeoutMs === 'number' ? timeoutMs : 4500;
-    return new Promise(function(resolve, reject) {
-      var done = false;
-      var script = document.createElement('script');
-      script.src = url;
-      script.async = false;
-
-      var timer = setTimeout(function() {
-        if (!done) {
-          done = true;
-          reject(new Error('Timed out loading script from ' + url));
-        }
-      }, limit);
-
-      script.onload = function() {
-        if (!done) {
-          done = true;
-          clearTimeout(timer);
-          resolve();
-        }
-      };
-
-      script.onerror = function() {
-        if (!done) {
-          done = true;
-          clearTimeout(timer);
-          reject(new Error('Failed to load script from ' + url));
-        }
-      };
-
-      (document.head || document.body || document.documentElement).appendChild(script);
-    });
-  }
-
-  function ensurePeerLoaded() {
-    var existing = findPeerConstructor();
-    if (existing) {
-      window.Peer = existing;
-      return Promise.resolve(existing);
-    }
-
-    function trySource(index, lastError) {
-      var found = findPeerConstructor();
-      if (found) {
-        window.Peer = found;
-        return Promise.resolve(found);
-      }
-
-      if (index >= PEER_SCRIPT_URLS.length) {
-        return Promise.reject(
-          new Error(
-            'Peer constructor missing after script load. Ensure ./vendor/peerjs.min.js is the UMD/global browser build (not an ES module) and defines window.Peer. Details: ' +
-              (lastError && lastError.message ? lastError.message : 'Peer is not defined')
-          )
-        );
-      }
-
-      return loadScriptFromUrl(PEER_SCRIPT_URLS[index], 4500)
-        .then(function() {
-          var loadedCtor = findPeerConstructor();
-          if (loadedCtor) {
-            window.Peer = loadedCtor;
-            return loadedCtor;
-          }
-          return trySource(
-            index + 1,
-            new Error('Peer constructor missing after script load (' + PEER_SCRIPT_URLS[index] + ')')
-          );
-        })
-        .catch(function(err) {
-          return trySource(index + 1, err);
-        });
-    }
-
-    return trySource(0, null);
   }
 
   function setSetupBusy(isBusy, message) {
@@ -342,10 +242,12 @@
     }
 
     if (typeof videoEl.play === 'function') {
-      var playPromise = videoEl.play();
-      if (playPromise && typeof playPromise.catch === 'function') {
-        playPromise.catch(function() {});
-      }
+      try {
+        var playPromise = videoEl.play();
+        if (playPromise && typeof playPromise.catch === 'function') {
+          playPromise.catch(function() {});
+        }
+      } catch (e) {}
     }
   }
 
@@ -353,7 +255,11 @@
     var AudioContextClass = window.AudioContext || window.webkitAudioContext;
     if (!AudioContextClass) return null;
     if (!audioCtx) {
-      audioCtx = new AudioContextClass();
+      try {
+        audioCtx = new AudioContextClass();
+      } catch (e) {
+        return null;
+      }
     }
     if (audioCtx.state === 'suspended' && typeof audioCtx.resume === 'function') {
       try {
@@ -366,11 +272,10 @@
     return audioCtx;
   }
 
-  // Synthesize a pleasant two-tone doorbell chime using Web Audio API
   function playChime() {
     var ctx = ensureAudioContext();
     if (!ctx) return;
-    var notes = [659.25, 523.25]; // E5 -> C5 (Ding-Dong)
+    var notes = [659.25, 523.25];
     var now = ctx.currentTime;
 
     for (var idx = 0; idx < notes.length; idx++) {
@@ -437,7 +342,6 @@
     return val.replace(/[^A-Z0-9]/g, '');
   }
 
-  // Raw getUserMedia call with timeout protection so hanging drivers don't block forever
   function requestMediaWithTimeout(constraints, timeoutMs) {
     var limit = typeof timeoutMs === 'number' ? timeoutMs : 3500;
 
@@ -510,7 +414,6 @@
     prepareVideoElement(document.getElementById('localVideo'), true);
     prepareVideoElement(document.getElementById('remoteVideo'), false);
 
-    // Prioritize fast/compatible fallback constraints on older mobile devices
     var constraintFallbacks = [
       { video: true, audio: true },
       { video: { facingMode: 'user' }, audio: true },
@@ -541,7 +444,6 @@
     return tryConstraint(0, null);
   }
 
-  // ICE servers (Google public STUN servers for NAT traversal)
   var peerConfig = {
     config: {
       iceServers: [
@@ -563,28 +465,30 @@
     return false;
   }
 
-  // ================= DOORBELL LOGIC =================
   function startAsDoorbell() {
+    var PeerCtor = resolvePeerConstructor();
+    if (!PeerCtor) {
+      alert(
+        'Peer constructor not found. Check that peerjs.min.js exists at ./vendor/peerjs.min.js and is supported by this browser.'
+      );
+      return;
+    }
+
     roomCode = getRoomCode();
     if (!roomCode) return;
     role = 'doorbell';
 
     ensureAudioContext();
-    setSetupBusy(true, 'Loading local PeerJS & starting camera...');
+    setSetupBusy(true, 'Starting camera for doorbell...');
 
-    ensurePeerLoaded()
-      .then(function(PeerConstructor) {
-        return initCamera().then(function(stream) {
-          return { PeerConstructor: PeerConstructor, stream: stream };
-        });
-      })
-      .then(function(res) {
-        localStream = res.stream;
+    initCamera()
+      .then(function(stream) {
+        localStream = stream;
         setSetupBusy(false, '');
         document.getElementById('setupView').classList.add('hidden');
         document.getElementById('doorbellView').classList.remove('hidden');
 
-        peer = new res.PeerConstructor('doorcam-' + roomCode + '-bell', peerConfig);
+        peer = new PeerCtor('doorcam-' + roomCode + '-bell', peerConfig);
 
         peer.on('open', function() {
           document.getElementById('doorStatus').innerText = 'Doorbell Ready • Code: ' + roomCode;
@@ -599,7 +503,7 @@
         setSetupBusy(false, '');
         stopStreamTracks(localStream);
         localStream = null;
-        alert('Setup failed: ' + (err && err.message ? err.message : err));
+        alert('Camera initialization failed: ' + (err && err.message ? err.message : err));
       });
   }
 
@@ -617,7 +521,6 @@
     document.getElementById('ringBtn').disabled = true;
     document.getElementById('cancelRingBtn').classList.remove('hidden');
 
-    // 1. Open reliable data channel for signaling (RING, DECLINED, CANCEL)
     var conn = peer.connect(receiverId, { reliable: true });
     dataConn = conn;
 
@@ -651,11 +554,9 @@
       }
     });
 
-    // 2. Initiate WebRTC media call
     var call = peer.call(receiverId, localStream);
     handleCallEvents(call);
 
-    // 3. Auto-reset after 30 seconds if unanswered
     ringTimeout = setTimeout(function() {
       sendSignalMessage({ type: 'CANCEL' });
       document.getElementById('doorStatus').innerText = 'No answer. Ready to ring again.';
@@ -669,35 +570,35 @@
     setTimeout(function() { endCall(true); }, 80);
   }
 
-  // ================= RECEIVER LOGIC =================
   function startAsReceiver() {
+    var PeerCtor = resolvePeerConstructor();
+    if (!PeerCtor) {
+      alert(
+        'Peer constructor not found. Check that peerjs.min.js exists at ./vendor/peerjs.min.js and is supported by this browser.'
+      );
+      return;
+    }
+
     roomCode = getRoomCode();
     if (!roomCode) return;
     role = 'receiver';
 
-    // Unlock Web Audio on initial tap
     ensureAudioContext();
-    setSetupBusy(true, 'Loading local PeerJS & starting camera...');
+    setSetupBusy(true, 'Starting camera for receiver...');
 
-    ensurePeerLoaded()
-      .then(function(PeerConstructor) {
-        return initCamera().then(function(stream) {
-          return { PeerConstructor: PeerConstructor, stream: stream };
-        });
-      })
-      .then(function(res) {
-        localStream = res.stream;
+    initCamera()
+      .then(function(stream) {
+        localStream = stream;
         setSetupBusy(false, '');
         document.getElementById('setupView').classList.add('hidden');
         document.getElementById('receiverView').classList.remove('hidden');
 
-        peer = new res.PeerConstructor('doorcam-' + roomCode + '-receiver', peerConfig);
+        peer = new PeerCtor('doorcam-' + roomCode + '-receiver', peerConfig);
 
         peer.on('open', function() {
           document.getElementById('receiverStatus').innerText = 'Listening • Code: ' + roomCode;
         });
 
-        // Listen for ring / cancel notifications
         peer.on('connection', function(conn) {
           if (dataConn && dataConn !== conn) {
             dataConn.close();
@@ -733,7 +634,6 @@
           });
         });
 
-        // Listen for incoming WebRTC media stream
         peer.on('call', function(incomingCall) {
           if (currentCall && currentCall !== incomingCall) {
             currentCall.close();
@@ -750,7 +650,7 @@
         setSetupBusy(false, '');
         stopStreamTracks(localStream);
         localStream = null;
-        alert('Setup failed: ' + (err && err.message ? err.message : err));
+        alert('Camera initialization failed: ' + (err && err.message ? err.message : err));
       });
   }
 
@@ -774,7 +674,6 @@
     document.getElementById('receiverStatus').innerText = 'Listening • Code: ' + roomCode;
   }
 
-  // ================= SHARED CALL HANDLING =================
   function handleCallEvents(call) {
     currentCall = call;
 
@@ -830,7 +729,6 @@
     }
   }
 
-  // Reliable cleanup on iOS Safari and mobile browsers when navigating/backgrounding
   window.addEventListener('pagehide', function() {
     stopRingingSound();
     clearRingTimeout();
