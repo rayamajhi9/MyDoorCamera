@@ -124,8 +124,9 @@
   <!-- STEP 1: Role Selection -->
   <div id="setupView">
     <input type="text" id="roomInput" placeholder="DOOR CODE (e.g. HOME1)" maxlength="12" />
-    <button class="btn btn-primary" onclick="startAsDoorbell()">Set as Outdoor Doorbell</button>
-    <button class="btn btn-success" onclick="startAsReceiver()">Set as Indoor Receiver</button>
+    <button class="btn btn-primary" id="doorbellStartBtn" onclick="startAsDoorbell()">Set as Outdoor Doorbell</button>
+    <button class="btn btn-success" id="receiverStartBtn" onclick="startAsReceiver()">Set as Indoor Receiver</button>
+    <p class="subtitle hidden" id="setupStatus"></p>
   </div>
 
   <!-- STEP 2A: Doorbell Interface -->
@@ -169,7 +170,33 @@
   var ringTimeout = null;
   var audioCtx = null;
 
-  // Prepare video elements early for iOS Safari (iPhone 6 / iOS 12) inline playback
+  function setSetupBusy(isBusy, message) {
+    var bellBtn = document.getElementById('doorbellStartBtn');
+    var recvBtn = document.getElementById('receiverStartBtn');
+    var statusEl = document.getElementById('setupStatus');
+    if (bellBtn) bellBtn.disabled = !!isBusy;
+    if (recvBtn) recvBtn.disabled = !!isBusy;
+    if (statusEl) {
+      if (message) {
+        statusEl.innerText = message;
+        statusEl.classList.remove('hidden');
+      } else {
+        statusEl.innerText = '';
+        statusEl.classList.add('hidden');
+      }
+    }
+  }
+
+  function stopStreamTracks(stream) {
+    if (!stream || typeof stream.getTracks !== 'function') return;
+    var tracks = stream.getTracks();
+    for (var i = 0; i < tracks.length; i++) {
+      try {
+        tracks[i].stop();
+      } catch (e) {}
+    }
+  }
+
   function prepareVideoElement(videoEl, isMuted) {
     if (!videoEl) return;
     videoEl.setAttribute('autoplay', '');
@@ -300,27 +327,56 @@
     return val.replace(/[^A-Z0-9]/g, '');
   }
 
-  // Unified getUserMedia wrapper supporting iOS Safari (iPhone 6) & older Android (Oppo F1s)
-  function requestMediaWithConstraints(constraints) {
-    if (navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function') {
-      return navigator.mediaDevices.getUserMedia(constraints);
-    }
-
-    var legacyGetUserMedia =
-      navigator.getUserMedia ||
-      navigator.webkitGetUserMedia ||
-      navigator.mozGetUserMedia ||
-      navigator.msGetUserMedia;
-
-    if (!legacyGetUserMedia) {
-      return Promise.reject(new Error('Camera API is not supported in this browser.'));
-    }
+  // Raw getUserMedia call with timeout protection so hanging drivers don't block forever
+  function requestMediaWithTimeout(constraints, timeoutMs) {
+    var limit = typeof timeoutMs === 'number' ? timeoutMs : 3500;
 
     return new Promise(function(resolve, reject) {
+      var settled = false;
+      var timer = setTimeout(function() {
+        if (!settled) {
+          settled = true;
+          reject(new Error('Camera took too long to respond.'));
+        }
+      }, limit);
+
+      function doneResolve(stream) {
+        if (settled) {
+          stopStreamTracks(stream);
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        resolve(stream);
+      }
+
+      function doneReject(err) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err || new Error('Unable to access camera.'));
+      }
+
       try {
-        legacyGetUserMedia.call(navigator, constraints, resolve, reject);
+        if (navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function') {
+          navigator.mediaDevices.getUserMedia(constraints).then(doneResolve, doneReject);
+          return;
+        }
+
+        var legacyGetUserMedia =
+          navigator.getUserMedia ||
+          navigator.webkitGetUserMedia ||
+          navigator.mozGetUserMedia ||
+          navigator.msGetUserMedia;
+
+        if (!legacyGetUserMedia) {
+          doneReject(new Error('Camera API is not supported in this browser.'));
+          return;
+        }
+
+        legacyGetUserMedia.call(navigator, constraints, doneResolve, doneReject);
       } catch (err) {
-        reject(err);
+        doneReject(err);
       }
     });
   }
@@ -344,10 +400,10 @@
     prepareVideoElement(document.getElementById('localVideo'), true);
     prepareVideoElement(document.getElementById('remoteVideo'), false);
 
-    // Order tailored for iPhone 6 (iOS 12) and Oppo F1s (older Android browsers)
+    // Prioritize fast/compatible fallback constraints on older mobile devices
     var constraintFallbacks = [
-      { video: { facingMode: 'user' }, audio: true },
       { video: true, audio: true },
+      { video: { facingMode: 'user' }, audio: true },
       { video: true, audio: false }
     ];
 
@@ -356,7 +412,9 @@
         return Promise.reject(lastError || new Error('Unable to access camera or microphone.'));
       }
 
-      return requestMediaWithConstraints(constraintFallbacks[index])
+      setSetupBusy(true, 'Initializing camera (' + (index + 1) + '/' + constraintFallbacks.length + ')...');
+
+      return requestMediaWithTimeout(constraintFallbacks[index], 3500)
         .then(function(stream) {
           attachStreamToVideo(document.getElementById('localVideo'), stream, true);
           return stream;
@@ -402,10 +460,12 @@
     role = 'doorbell';
 
     ensureAudioContext();
+    setSetupBusy(true, 'Starting camera for doorbell...');
 
     initCamera()
       .then(function(stream) {
         localStream = stream;
+        setSetupBusy(false, '');
         document.getElementById('setupView').classList.add('hidden');
         document.getElementById('doorbellView').classList.remove('hidden');
 
@@ -421,6 +481,7 @@
         });
       })
       .catch(function(err) {
+        setSetupBusy(false, '');
         alert('Camera initialization failed: ' + (err && err.message ? err.message : err));
       });
   }
@@ -495,10 +556,12 @@
 
     // Unlock Web Audio on initial tap
     ensureAudioContext();
+    setSetupBusy(true, 'Starting camera for receiver...');
 
     initCamera()
       .then(function(stream) {
         localStream = stream;
+        setSetupBusy(false, '');
         document.getElementById('setupView').classList.add('hidden');
         document.getElementById('receiverView').classList.remove('hidden');
 
@@ -558,6 +621,7 @@
         });
       })
       .catch(function(err) {
+        setSetupBusy(false, '');
         alert('Camera initialization failed: ' + (err && err.message ? err.message : err));
       });
   }
@@ -642,6 +706,7 @@
   window.addEventListener('pagehide', function() {
     stopRingingSound();
     clearRingTimeout();
+    stopStreamTracks(localStream);
     if (currentCall) { try { currentCall.close(); } catch (e) {} }
     if (dataConn) { try { dataConn.close(); } catch (e) {} }
     if (peer && !peer.destroyed) { try { peer.destroy(); } catch (e) {} }
