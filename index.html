@@ -38,7 +38,7 @@
     h1 { font-size: 1.4rem; margin-bottom: 0.25rem; }
     .subtitle { color: var(--muted); font-size: 0.85rem; margin-bottom: 1.25rem; }
     .hidden { display: none !important; }
-    
+
     .btn {
       width: 100%;
       padding: 1rem;
@@ -164,30 +164,65 @@
   let roomCode = '';
   let role = '';
   let chimeInterval = null;
+  let chimeTimeout = null;
   let ringTimeout = null;
+  let audioCtx = null;
+
+  function ensureAudioContext() {
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!audioCtx) {
+      audioCtx = new AudioContextClass();
+    }
+    if (audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
+    }
+    return audioCtx;
+  }
 
   // Synthesize a pleasant two-tone doorbell chime using Web Audio API
   function playChime() {
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const ctx = ensureAudioContext();
     const notes = [659.25, 523.25]; // E5 -> C5 (Ding-Dong)
+    const now = ctx.currentTime;
+
     notes.forEach((freq, idx) => {
+      const startAt = now + idx * 0.45;
+      const stopAt = startAt + 0.85;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, ctx.currentTime + idx * 0.45);
-      gain.gain.setValueAtTime(0.3, ctx.currentTime + idx * 0.45);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + idx * 0.45 + 0.9);
+      osc.frequency.setValueAtTime(freq, startAt);
+      gain.gain.setValueAtTime(0.0001, startAt);
+      gain.gain.linearRampToValueAtTime(0.28, startAt + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, stopAt);
       osc.connect(gain);
       gain.connect(ctx.destination);
-      osc.start(ctx.currentTime + idx * 0.45);
-      osc.stop(ctx.currentTime + idx * 0.45 + 0.9);
+      osc.start(startAt);
+      osc.stop(stopAt);
     });
   }
 
+  function startRingingSound() {
+    stopRingingSound();
+    playChime();
+    chimeTimeout = setTimeout(() => {
+      chimeInterval = setInterval(playChime, 3000);
+    }, 1500);
+  }
+
   function stopRingingSound() {
+    if (chimeTimeout) {
+      clearTimeout(chimeTimeout);
+      chimeTimeout = null;
+    }
     if (chimeInterval) {
       clearInterval(chimeInterval);
       chimeInterval = null;
+    }
+    // Close and recreate AudioContext on next ring so in-flight oscillators stop immediately
+    if (audioCtx) {
+      audioCtx.close().catch(() => {});
+      audioCtx = null;
     }
   }
 
@@ -216,6 +251,18 @@
       ]
     }
   };
+
+  function sendSignalMessage(payload) {
+    if (dataConn && dataConn.open) {
+      try {
+        dataConn.send(payload);
+        return true;
+      } catch (err) {
+        console.warn('Failed to send signal:', err);
+      }
+    }
+    return false;
+  }
 
   // ================= DOORBELL LOGIC =================
   async function startAsDoorbell() {
@@ -261,28 +308,37 @@
     document.getElementById('cancelRingBtn').classList.remove('hidden');
 
     // 1. Open reliable data channel for signaling (RING, DECLINED, CANCEL)
-    dataConn = peer.connect(receiverId, { reliable: true });
+    const conn = peer.connect(receiverId, { reliable: true });
+    dataConn = conn;
 
-    dataConn.on('open', () => {
-      dataConn.send({ type: 'RING' });
-    });
-
-    dataConn.on('data', (data) => {
-      if (data.type === 'DECLINED') {
-        document.getElementById('doorStatus').innerText = 'Call declined. Ready to ring again.';
-        resetUI(true);
+    conn.on('open', () => {
+      if (dataConn === conn) {
+        sendSignalMessage({ type: 'RING' });
       }
     });
 
-    dataConn.on('close', () => {
+    conn.on('data', (data) => {
+      if (!data || dataConn !== conn) return;
+      if (data.type === 'DECLINED') {
+        document.getElementById('doorStatus').innerText = 'Call declined. Ready to ring again.';
+        endCall(true);
+      }
+    });
+
+    conn.on('close', () => {
+      if (dataConn === conn) {
+        dataConn = null;
+      }
       if (document.getElementById('callView').classList.contains('hidden')) {
         resetUI();
       }
     });
 
-    dataConn.on('error', () => {
-      document.getElementById('doorStatus').innerText = 'Receiver unreachable. Try again.';
-      resetUI(true);
+    conn.on('error', () => {
+      if (dataConn === conn) {
+        document.getElementById('doorStatus').innerText = 'Receiver unreachable. Try again.';
+        endCall(true);
+      }
     });
 
     // 2. Initiate WebRTC media call
@@ -291,20 +347,17 @@
 
     // 3. Auto-reset after 30 seconds if unanswered
     ringTimeout = setTimeout(() => {
-      if (dataConn && dataConn.open) {
-        dataConn.send({ type: 'CANCEL' });
-      }
+      sendSignalMessage({ type: 'CANCEL' });
       document.getElementById('doorStatus').innerText = 'No answer. Ready to ring again.';
-      endCall(true);
+      setTimeout(() => endCall(true), 80);
     }, 30000);
   }
 
   function cancelRing() {
-    if (dataConn && dataConn.open) {
-      dataConn.send({ type: 'CANCEL' });
-    }
+    sendSignalMessage({ type: 'CANCEL' });
     document.getElementById('doorStatus').innerText = 'Ring cancelled.';
-    endCall(true);
+    // Brief delay lets the signaling packet flush before closing dataConn
+    setTimeout(() => endCall(true), 80);
   }
 
   // ================= RECEIVER LOGIC =================
@@ -313,8 +366,8 @@
     if (!roomCode) return;
     role = 'receiver';
 
-    // Pre-warm audio context on user tap so chime plays reliably later
-    playChime();
+    // Unlock Web Audio on initial tap
+    ensureAudioContext();
 
     try {
       localStream = await navigator.mediaDevices.getUserMedia({
@@ -338,28 +391,46 @@
 
     // Listen for ring / cancel notifications
     peer.on('connection', (conn) => {
-      if (dataConn && dataConn !== conn) dataConn.close();
+      if (dataConn && dataConn !== conn) {
+        dataConn.close();
+      }
       dataConn = conn;
 
       conn.on('data', (data) => {
+        if (!data) return;
         if (data.type === 'RING') {
           document.getElementById('receiverStatus').innerText = '🔔 Someone is at the door!';
           document.getElementById('incomingCallUI').classList.remove('hidden');
-          playChime();
-          stopRingingSound();
-          chimeInterval = setInterval(playChime, 3000);
+          startRingingSound();
         } else if (data.type === 'CANCEL') {
           stopRingingSound();
-          if (currentCall) { currentCall.close(); currentCall = null; }
+          if (currentCall) {
+            currentCall.close();
+            currentCall = null;
+          }
           document.getElementById('incomingCallUI').classList.add('hidden');
           document.getElementById('receiverStatus').innerText = `Missed ring • Listening (${roomCode})`;
+        }
+      });
+
+      conn.on('close', () => {
+        // If the visitor's data connection drops while an incoming ring is shown, stop ringing
+        if (!document.getElementById('incomingCallUI').classList.contains('hidden')) {
+          stopRingingSound();
+          document.getElementById('incomingCallUI').classList.add('hidden');
+          document.getElementById('receiverStatus').innerText = `Ring ended • Listening (${roomCode})`;
+        }
+        if (dataConn === conn) {
+          dataConn = null;
         }
       });
     });
 
     // Listen for incoming WebRTC media stream
     peer.on('call', (incomingCall) => {
-      if (currentCall) currentCall.close();
+      if (currentCall && currentCall !== incomingCall) {
+        currentCall.close();
+      }
       currentCall = incomingCall;
       document.getElementById('incomingCallUI').classList.remove('hidden');
     });
@@ -379,10 +450,7 @@
 
   function declineCall() {
     stopRingingSound();
-    // Notify the doorbell explicitly that the call was declined
-    if (dataConn && dataConn.open) {
-      dataConn.send({ type: 'DECLINED' });
-    }
+    sendSignalMessage({ type: 'DECLINED' });
     if (currentCall) {
       currentCall.close();
       currentCall = null;
@@ -410,6 +478,7 @@
 
   function endCall(keepStatusMessage = false) {
     clearRingTimeout();
+    stopRingingSound();
     if (currentCall) {
       currentCall.close();
       currentCall = null;
