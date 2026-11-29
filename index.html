@@ -170,10 +170,11 @@
 
   function ensureAudioContext() {
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) return null;
     if (!audioCtx) {
       audioCtx = new AudioContextClass();
     }
-    if (audioCtx.state === 'suspended') {
+    if (audioCtx.state === 'suspended' && typeof audioCtx.resume === 'function') {
       audioCtx.resume().catch(() => {});
     }
     return audioCtx;
@@ -182,6 +183,7 @@
   // Synthesize a pleasant two-tone doorbell chime using Web Audio API
   function playChime() {
     const ctx = ensureAudioContext();
+    if (!ctx) return;
     const notes = [659.25, 523.25]; // E5 -> C5 (Ding-Dong)
     const now = ctx.currentTime;
 
@@ -219,9 +221,10 @@
       clearInterval(chimeInterval);
       chimeInterval = null;
     }
-    // Close and recreate AudioContext on next ring so in-flight oscillators stop immediately
     if (audioCtx) {
-      audioCtx.close().catch(() => {});
+      if (typeof audioCtx.close === 'function') {
+        audioCtx.close().catch(() => {});
+      }
       audioCtx = null;
     }
   }
@@ -240,6 +243,68 @@
       return null;
     }
     return val.replace(/[^A-Z0-9]/g, '');
+  }
+
+  // Unified getUserMedia wrapper supporting modern and older browsers
+  function requestMediaWithConstraints(constraints) {
+    if (navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function') {
+      return navigator.mediaDevices.getUserMedia(constraints);
+    }
+
+    const legacyGetUserMedia =
+      navigator.getUserMedia ||
+      navigator.webkitGetUserMedia ||
+      navigator.mozGetUserMedia ||
+      navigator.msGetUserMedia;
+
+    if (!legacyGetUserMedia) {
+      return Promise.reject(new Error('Camera API is not supported in this browser.'));
+    }
+
+    return new Promise((resolve, reject) => {
+      legacyGetUserMedia.call(navigator, constraints, resolve, reject);
+    });
+  }
+
+  async function initCamera() {
+    const isLocalhost =
+      location.hostname === 'localhost' ||
+      location.hostname === '127.0.0.1' ||
+      location.hostname === '[::1]';
+    const isSecure = window.isSecureContext || location.protocol === 'https:' || isLocalhost;
+
+    if (!isSecure) {
+      throw new Error('Camera requires HTTPS or localhost. Open this page over a secure HTTPS URL.');
+    }
+
+    const constraintFallbacks = [
+      { video: { facingMode: 'user' }, audio: true },
+      { video: true, audio: true },
+      { video: true, audio: false }
+    ];
+
+    let lastError = null;
+    for (const constraints of constraintFallbacks) {
+      try {
+        const stream = await requestMediaWithConstraints(constraints);
+        const localVideo = document.getElementById('localVideo');
+        if (localVideo) {
+          localVideo.srcObject = stream;
+          if (typeof localVideo.play === 'function') {
+            localVideo.play().catch(() => {});
+          }
+        }
+        return stream;
+      } catch (err) {
+        lastError = err;
+        // Stop retrying if permission was explicitly denied
+        if (err && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError')) {
+          break;
+        }
+      }
+    }
+
+    throw lastError || new Error('Unable to access camera or microphone.');
   }
 
   // ICE servers (Google public STUN servers for NAT traversal)
@@ -271,13 +336,9 @@
     role = 'doorbell';
 
     try {
-      localStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user' },
-        audio: true
-      });
-      document.getElementById('localVideo').srcObject = localStream;
+      localStream = await initCamera();
     } catch (err) {
-      alert('Camera/Mic permission required: ' + err.message);
+      alert('Camera initialization failed: ' + (err && err.message ? err.message : err));
       return;
     }
 
@@ -370,13 +431,9 @@
     ensureAudioContext();
 
     try {
-      localStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user' },
-        audio: true
-      });
-      document.getElementById('localVideo').srcObject = localStream;
+      localStream = await initCamera();
     } catch (err) {
-      alert('Camera/Mic permission required: ' + err.message);
+      alert('Camera initialization failed: ' + (err && err.message ? err.message : err));
       return;
     }
 
@@ -414,7 +471,6 @@
       });
 
       conn.on('close', () => {
-        // If the visitor's data connection drops while an incoming ring is shown, stop ringing
         if (!document.getElementById('incomingCallUI').classList.contains('hidden')) {
           stopRingingSound();
           document.getElementById('incomingCallUI').classList.add('hidden');
