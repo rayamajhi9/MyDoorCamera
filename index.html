@@ -377,11 +377,11 @@
     <section id="view-doorbell" class="view-section">
       <div class="card">
         <h2>Doorbell Station</h2>
-        <p class="muted">Start your camera to stream live video to the Receiver, and press Ring Doorbell to alert the inside device.</p>
+        <p class="muted">Start your camera to stream live video to the Receiver, and press Ring Doorbell to alert the inside device with the Harpsichord chime.</p>
 
         <div class="row">
           <button id="startDoorbellCamBtn" type="button" class="btn-success">Start Doorbell Camera</button>
-          <button id="ringDoorbellBtn" type="button" class="btn-warn">🔔 Ring Doorbell</button>
+          <button id="ringDoorbellBtn" type="button" class="btn-warn">🔔 Ring Doorbell (Harpsichord)</button>
           <button id="stopMediaBtn" type="button" class="btn-secondary">Stop Camera</button>
         </div>
 
@@ -401,7 +401,7 @@
     <!-- VIEW 3: RECEIVER -->
     <section id="view-receiver" class="view-section">
       <div id="ringBanner" class="ring-banner" role="alert">
-        <span>🔔 DOORBELL RINGING! Someone is at the door.</span>
+        <span>🔔 DOORBELL RINGING (Harpsichord)! Someone is at the door.</span>
         <button id="dismissRingBtn" type="button" class="btn-secondary">Dismiss</button>
       </div>
 
@@ -432,6 +432,9 @@
       </div>
     </section>
   </div>
+
+  <!-- Harpsichord Chime Audio (place harpsichord.mp3 next to index.html) -->
+  <audio id="harpsichordAudio" src="./harpsichord.mp3" preload="auto"></audio>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
@@ -481,6 +484,7 @@
       remoteDoorbellVideo: document.getElementById('remoteDoorbellVideo'),
       receiverLocalVideo: document.getElementById('receiverLocalVideo'),
       receiverStatus: document.getElementById('receiverStatus'),
+      harpsichordAudio: document.getElementById('harpsichordAudio'),
       toast: document.getElementById('toast')
     };
 
@@ -557,25 +561,68 @@
       connectSignalChannel(currentRoom);
     }
 
-    function playDoorbellChime() {
+    // Fallback plucked harpsichord-like arpeggio if ./harpsichord.mp3 is not present
+    function playFallbackHarpsichordSynth() {
       try {
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
         const ctx = new AudioCtx();
-        const notes = [659.25, 523.25]; // E5 -> C5 ding-dong
+        const notes = [523.25, 659.25, 783.99, 1046.5, 783.99, 659.25]; // C5 E5 G5 C6 G5 E5
         notes.forEach((freq, idx) => {
+          const start = ctx.currentTime + idx * 0.14;
           const osc = ctx.createOscillator();
+          const overtone = ctx.createOscillator();
           const gain = ctx.createGain();
-          osc.type = 'sine';
-          osc.frequency.value = freq;
-          gain.gain.setValueAtTime(0.18, ctx.currentTime + idx * 0.28);
-          gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + idx * 0.28 + 0.45);
-          osc.connect(gain);
+          const filter = ctx.createBiquadFilter();
+
+          osc.type = 'sawtooth';
+          osc.frequency.setValueAtTime(freq, start);
+
+          overtone.type = 'triangle';
+          overtone.frequency.setValueAtTime(freq * 2, start);
+
+          filter.type = 'lowpass';
+          filter.frequency.setValueAtTime(2800, start);
+          filter.frequency.exponentialRampToValueAtTime(650, start + 0.35);
+
+          gain.gain.setValueAtTime(0.001, start);
+          gain.gain.linearRampToValueAtTime(0.14, start + 0.015);
+          gain.gain.exponentialRampToValueAtTime(0.001, start + 0.36);
+
+          osc.connect(filter);
+          overtone.connect(filter);
+          filter.connect(gain);
           gain.connect(ctx.destination);
-          osc.start(ctx.currentTime + idx * 0.28);
-          osc.stop(ctx.currentTime + idx * 0.28 + 0.46);
+
+          osc.start(start);
+          overtone.start(start);
+          osc.stop(start + 0.38);
+          overtone.stop(start + 0.38);
         });
       } catch (_) {
         // Ignore audio autoplay blocks
+      }
+    }
+
+    function playDoorbellChime() {
+      const audio = els.harpsichordAudio;
+      if (!audio) {
+        playFallbackHarpsichordSynth();
+        return;
+      }
+
+      audio.currentTime = 0;
+      const playPromise = audio.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(() => {
+          playFallbackHarpsichordSynth();
+        });
+      }
+    }
+
+    function stopDoorbellChime() {
+      if (els.harpsichordAudio) {
+        els.harpsichordAudio.pause();
+        els.harpsichordAudio.currentTime = 0;
       }
     }
 
@@ -682,7 +729,7 @@
 
         if (msg.type === 'ring' && currentRole === 'receiver') {
           els.ringBanner.classList.add('active');
-          els.receiverStatus.textContent = '🔔 Doorbell rung! Waiting for video call or view...';
+          els.receiverStatus.textContent = '🔔 Doorbell rung (Harpsichord)! Waiting for video call or view...';
           playDoorbellChime();
         }
 
@@ -769,6 +816,7 @@
     els.clearRoomBtn.addEventListener('click', () => {
       stopLocalStream();
       closePeerConnection();
+      stopDoorbellChime();
       els.remoteDoorbellVideo.srcObject = null;
       els.ringBanner.classList.remove('active');
       els.roomInput.value = '';
@@ -787,8 +835,8 @@
         signalChannel.postMessage({ type: 'ring', from: 'doorbell', timestamp: Date.now() });
       }
       playDoorbellChime();
-      els.doorbellStatus.textContent = '🔔 Doorbell ring sent to Receiver!';
-      showToast('Doorbell rung');
+      els.doorbellStatus.textContent = '🔔 Harpsichord doorbell ring sent to Receiver!';
+      showToast('Harpsichord doorbell rung');
     });
 
     els.stopMediaBtn.addEventListener('click', () => {
@@ -797,7 +845,11 @@
       els.doorbellStatus.textContent = 'Doorbell camera stopped.';
     });
 
-    els.dismissRingBtn.addEventListener('click', () => els.ringBanner.classList.remove('active'));
+    els.dismissRingBtn.addEventListener('click', () => {
+      stopDoorbellChime();
+      els.ringBanner.classList.remove('active');
+    });
+
     els.enableReceiverMediaBtn.addEventListener('click', enableReceiverMedia);
     els.requestFeedBtn.addEventListener('click', requestDoorbellFeed);
     els.stopReceiverMediaBtn.addEventListener('click', () => {
