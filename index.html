@@ -272,17 +272,17 @@
     return audioCtx;
   }
 
-  // Harpsichord arpeggio (C5 -> E5 -> G5 -> C6) with plucked string filter decay
+  // Bright plucked harpsichord chime pattern
   function playChime() {
     var ctx = ensureAudioContext();
     if (!ctx) return;
-    var notes = [523.25, 659.25, 783.99, 1046.5];
+    var notes = [587.33, 783.99, 987.77, 1174.66]; // D5 -> G5 -> B5 -> D6
     var now = ctx.currentTime;
 
     for (var idx = 0; idx < notes.length; idx++) {
       var freq = notes[idx];
-      var startAt = now + idx * 0.14;
-      var stopAt = startAt + 0.55;
+      var startAt = now + idx * 0.13;
+      var stopAt = startAt + 0.52;
 
       var pluckOsc = ctx.createOscillator();
       var octaveOsc = ctx.createOscillator();
@@ -296,12 +296,12 @@
       octaveOsc.frequency.setValueAtTime(freq * 2, startAt);
 
       filter.type = 'lowpass';
-      filter.Q.setValueAtTime(2.4, startAt);
-      filter.frequency.setValueAtTime(Math.min(freq * 5.5, 4200), startAt);
-      filter.frequency.exponentialRampToValueAtTime(Math.max(freq * 1.1, 450), stopAt);
+      filter.Q.setValueAtTime(2.8, startAt);
+      filter.frequency.setValueAtTime(Math.min(freq * 6, 4600), startAt);
+      filter.frequency.exponentialRampToValueAtTime(Math.max(freq * 1.15, 500), stopAt);
 
       gain.gain.setValueAtTime(0.0001, startAt);
-      gain.gain.linearRampToValueAtTime(0.22, startAt + 0.012);
+      gain.gain.linearRampToValueAtTime(0.24, startAt + 0.01);
       gain.gain.exponentialRampToValueAtTime(0.0001, stopAt);
 
       pluckOsc.connect(filter);
