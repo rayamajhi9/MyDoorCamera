@@ -160,6 +160,7 @@
 </div>
 
 <script>
+  var DOORBELL_SOUND_FILE = 'Small_shop_door_bell_#3-1796096579651.wav';
   var peer = null;
   var localStream = null;
   var currentCall = null;
@@ -170,6 +171,7 @@
   var chimeTimeout = null;
   var ringTimeout = null;
   var audioCtx = null;
+  var bellAudio = null;
 
   function resolvePeerConstructor() {
     if (typeof window !== 'undefined') {
@@ -272,11 +274,23 @@
     return audioCtx;
   }
 
-  // Bright plucked harpsichord chime pattern
-  function playChime() {
+  function getDoorbellAudio() {
+    if (typeof Audio !== 'function') return null;
+    if (!bellAudio) {
+      try {
+        bellAudio = new Audio('./' + encodeURIComponent(DOORBELL_SOUND_FILE));
+        bellAudio.preload = 'auto';
+      } catch (e) {
+        bellAudio = null;
+      }
+    }
+    return bellAudio;
+  }
+
+  function playFallbackChime() {
     var ctx = ensureAudioContext();
     if (!ctx) return;
-    var notes = [587.33, 783.99, 987.77, 1174.66]; // D5 -> G5 -> B5 -> D6
+    var notes = [587.33, 783.99, 987.77, 1174.66];
     var now = ctx.currentTime;
 
     for (var idx = 0; idx < notes.length; idx++) {
@@ -316,8 +330,29 @@
     }
   }
 
+  function playChime() {
+    var audio = getDoorbellAudio();
+    if (!audio) {
+      playFallbackChime();
+      return;
+    }
+
+    try {
+      audio.currentTime = 0;
+      var playPromise = audio.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(function() {
+          playFallbackChime();
+        });
+      }
+    } catch (e) {
+      playFallbackChime();
+    }
+  }
+
   function startRingingSound() {
     stopRingingSound();
+    getDoorbellAudio();
     playChime();
     chimeTimeout = setTimeout(function() {
       chimeInterval = setInterval(playChime, 3000);
@@ -332,6 +367,12 @@
     if (chimeInterval) {
       clearInterval(chimeInterval);
       chimeInterval = null;
+    }
+    if (bellAudio) {
+      try {
+        bellAudio.pause();
+        bellAudio.currentTime = 0;
+      } catch (e) {}
     }
     if (audioCtx) {
       if (typeof audioCtx.close === 'function') {
@@ -499,6 +540,7 @@
     role = 'doorbell';
 
     ensureAudioContext();
+    getDoorbellAudio();
     setSetupBusy(true, 'Starting camera for doorbell...');
 
     initCamera()
@@ -604,6 +646,7 @@
     role = 'receiver';
 
     ensureAudioContext();
+    getDoorbellAudio();
     setSetupBusy(true, 'Starting camera for receiver...');
 
     initCamera()
