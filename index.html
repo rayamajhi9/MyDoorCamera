@@ -506,6 +506,9 @@
   }
 
   var peerConfig = {
+    // PeerJS client option: keep the signalling heartbeat frequent.
+    pingInterval: 5000,
+    debug: 1,
     config: {
       iceServers: [
         { urls: 'stun:stun.l.google.com:19302' },
@@ -513,6 +516,181 @@
       ]
     }
   };
+
+  var peerRecoveryTimer = null;
+  var peerRecoveryAttempts = 0;
+  var peerRecoveryInProgress = false;
+  var activeSessionStorageKey = 'mydoorcamera.activeSession';
+
+  function saveActiveSession() {
+    if (!roomCode || !role) return;
+    try {
+      sessionStorage.setItem(activeSessionStorageKey, JSON.stringify({
+        roomCode: roomCode,
+        role: role
+      }));
+    } catch (err) {
+      console.warn('Could not save active session:', err);
+    }
+  }
+
+  function setPeerStatus(message) {
+    var id = role === 'doorbell' ? 'doorStatus' : 'receiverStatus';
+    var el = document.getElementById(id);
+    if (el) el.innerText = message;
+  }
+
+  function reloadToRestoreSession(reason) {
+    if (!role || !roomCode) return;
+
+    console.warn('Restoring expired PeerJS session:', reason);
+    saveActiveSession();
+
+    // Avoid rapid reload loops if the PeerJS service is unavailable.
+    var now = Date.now();
+    var lastReload = 0;
+    try {
+      lastReload = Number(sessionStorage.getItem('mydoorcamera.lastRecoveryReload') || 0);
+      if (now - lastReload < 15000) {
+        setPeerStatus('Signalling unavailable. Check internet and reload this page.');
+        return;
+      }
+      sessionStorage.setItem('mydoorcamera.lastRecoveryReload', String(now));
+    } catch (err) {}
+
+    setPeerStatus('Session expired. Reconnecting...');
+    setTimeout(function () {
+      location.reload();
+    }, 1200);
+  }
+
+  function recoverPeerSession(reason) {
+    if (!role || !peer || peerRecoveryInProgress) return;
+
+    if (peer.destroyed) {
+      reloadToRestoreSession(reason || 'Peer was destroyed');
+      return;
+    }
+
+    if (!peer.disconnected) return;
+
+    peerRecoveryInProgress = true;
+    peerRecoveryAttempts++;
+    setPeerStatus('Signalling disconnected. Reconnecting (' + peerRecoveryAttempts + ')...');
+
+    try {
+      // PeerJS reconnect() is valid only for a disconnected, non-destroyed peer.
+      peer.reconnect();
+    } catch (err) {
+      peerRecoveryInProgress = false;
+      console.warn('PeerJS reconnect failed:', err);
+      if (peer && peer.destroyed) {
+        reloadToRestoreSession(err.message || 'Peer destroyed during reconnect');
+      } else {
+        schedulePeerRecovery();
+      }
+    }
+  }
+
+  function schedulePeerRecovery() {
+    if (peerRecoveryTimer) return;
+
+    peerRecoveryTimer = setTimeout(function () {
+      peerRecoveryTimer = null;
+      peerRecoveryInProgress = false;
+
+      if (!peer || !role) return;
+
+      if (peer.destroyed) {
+        reloadToRestoreSession('PeerJS session expired');
+        return;
+      }
+
+      if (peer.disconnected) {
+        recoverPeerSession('Signalling connection lost');
+      }
+    }, Math.min(1000 * Math.max(1, peerRecoveryAttempts), 10000));
+  }
+
+  function monitorPeerSession(peerInstance) {
+    peerInstance.on('open', function () {
+      peerRecoveryAttempts = 0;
+      peerRecoveryInProgress = false;
+      if (peerRecoveryTimer) {
+        clearTimeout(peerRecoveryTimer);
+        peerRecoveryTimer = null;
+      }
+      try {
+        sessionStorage.removeItem('mydoorcamera.lastRecoveryReload');
+      } catch (err) {}
+      setPeerStatus((role === 'doorbell' ? 'Doorbell Ready • Code: ' : 'Listening • Code: ') + roomCode);
+    });
+
+    peerInstance.on('disconnected', function () {
+      peerRecoveryInProgress = false;
+      setPeerStatus('Signalling disconnected. Reconnecting...');
+      schedulePeerRecovery();
+    });
+
+    peerInstance.on('error', function (err) {
+      console.warn('PeerJS session error:', err);
+      peerRecoveryInProgress = false;
+
+      // Fatal PeerJS errors destroy the Peer instance. Recreate it by reloading
+      // the page; sessionStorage restores the same role and door code.
+      if (peerInstance.destroyed) {
+        reloadToRestoreSession(err && err.type ? err.type : 'PeerJS fatal error');
+      } else if (peerInstance.disconnected) {
+        schedulePeerRecovery();
+      }
+    });
+  }
+
+  // iOS Safari may suspend timers and WebSockets while the page is backgrounded.
+  // Re-check the PeerJS registration when the tab becomes visible or the network returns.
+  function resumePeerSession() {
+    if (!role || !peer) return;
+
+    if (peer.destroyed) {
+      reloadToRestoreSession('Peer destroyed while page was suspended');
+    } else if (peer.disconnected) {
+      recoverPeerSession('Page resumed / network restored');
+    }
+  }
+
+  window.addEventListener('online', resumePeerSession);
+  window.addEventListener('pageshow', function () {
+    setTimeout(resumePeerSession, 500);
+  });
+
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) {
+      setTimeout(resumePeerSession, 300);
+    }
+  });
+
+  // Restore the same doorbell/receiver role after an automatic recovery reload.
+  window.addEventListener('load', function () {
+    var saved = null;
+    try {
+      saved = JSON.parse(sessionStorage.getItem(activeSessionStorageKey) || 'null');
+    } catch (err) {
+      console.warn('Invalid saved session:', err);
+    }
+
+    if (!saved || !saved.roomCode || !saved.role) return;
+
+    var roomInput = document.getElementById('roomInput');
+    if (roomInput) roomInput.value = saved.roomCode;
+
+    setTimeout(function () {
+      if (saved.role === 'doorbell') {
+        startAsDoorbell();
+      } else if (saved.role === 'receiver') {
+        startAsReceiver();
+      }
+    }, 350);
+  });
 
   function sendSignalMessage(payload) {
     if (dataConn && dataConn.open) {
@@ -538,6 +716,7 @@
     roomCode = getRoomCode();
     if (!roomCode) return;
     role = 'doorbell';
+    saveActiveSession();
 
     ensureAudioContext();
     getDoorbellAudio();
@@ -551,6 +730,7 @@
         document.getElementById('doorbellView').classList.remove('hidden');
 
         peer = new PeerCtor('doorcam-' + roomCode + '-bell', peerConfig);
+        monitorPeerSession(peer);
 
         peer.on('open', function() {
           document.getElementById('doorStatus').innerText = 'Doorbell Ready • Code: ' + roomCode;
@@ -644,6 +824,7 @@
     roomCode = getRoomCode();
     if (!roomCode) return;
     role = 'receiver';
+    saveActiveSession();
 
     ensureAudioContext();
     getDoorbellAudio();
@@ -657,6 +838,7 @@
         document.getElementById('receiverView').classList.remove('hidden');
 
         peer = new PeerCtor('doorcam-' + roomCode + '-receiver', peerConfig);
+        monitorPeerSession(peer);
 
         peer.on('open', function() {
           document.getElementById('receiverStatus').innerText = 'Listening • Code: ' + roomCode;
@@ -793,6 +975,10 @@
   }
 
   window.addEventListener('pagehide', function() {
+    if (peerRecoveryTimer) {
+      clearTimeout(peerRecoveryTimer);
+      peerRecoveryTimer = null;
+    }
     stopRingingSound();
     clearRingTimeout();
     stopStreamTracks(localStream);
