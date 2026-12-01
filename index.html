@@ -272,27 +272,47 @@
     return audioCtx;
   }
 
+  // Harpsichord arpeggio (C5 -> E5 -> G5 -> C6) with plucked string filter decay
   function playChime() {
     var ctx = ensureAudioContext();
     if (!ctx) return;
-    var notes = [659.25, 523.25];
+    var notes = [523.25, 659.25, 783.99, 1046.5];
     var now = ctx.currentTime;
 
     for (var idx = 0; idx < notes.length; idx++) {
       var freq = notes[idx];
-      var startAt = now + idx * 0.45;
-      var stopAt = startAt + 0.85;
-      var osc = ctx.createOscillator();
+      var startAt = now + idx * 0.14;
+      var stopAt = startAt + 0.55;
+
+      var pluckOsc = ctx.createOscillator();
+      var octaveOsc = ctx.createOscillator();
+      var filter = ctx.createBiquadFilter();
       var gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, startAt);
+
+      pluckOsc.type = 'sawtooth';
+      pluckOsc.frequency.setValueAtTime(freq, startAt);
+
+      octaveOsc.type = 'triangle';
+      octaveOsc.frequency.setValueAtTime(freq * 2, startAt);
+
+      filter.type = 'lowpass';
+      filter.Q.setValueAtTime(2.4, startAt);
+      filter.frequency.setValueAtTime(Math.min(freq * 5.5, 4200), startAt);
+      filter.frequency.exponentialRampToValueAtTime(Math.max(freq * 1.1, 450), stopAt);
+
       gain.gain.setValueAtTime(0.0001, startAt);
-      gain.gain.linearRampToValueAtTime(0.28, startAt + 0.02);
+      gain.gain.linearRampToValueAtTime(0.22, startAt + 0.012);
       gain.gain.exponentialRampToValueAtTime(0.0001, stopAt);
-      osc.connect(gain);
+
+      pluckOsc.connect(filter);
+      octaveOsc.connect(filter);
+      filter.connect(gain);
       gain.connect(ctx.destination);
-      osc.start(startAt);
-      osc.stop(stopAt);
+
+      pluckOsc.start(startAt);
+      octaveOsc.start(startAt);
+      pluckOsc.stop(stopAt + 0.02);
+      octaveOsc.stop(stopAt + 0.02);
     }
   }
 
